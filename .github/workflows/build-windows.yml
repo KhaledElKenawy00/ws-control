@@ -21,6 +21,24 @@ jobs:
         env:
           CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
           CXXFLAGS: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
+      - name: Bundle pinned WebView2 Fixed Version runtime
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          gh release download webview2-fixed-157 --pattern "*.cab" --dir webview2_dl --repo ${{ github.repository }}
+          $cab = Get-ChildItem webview2_dl\*.cab | Select-Object -First 1
+          if (-not $cab) { throw "WebView2 Fixed Version cab not found in webview2-fixed-157 release" }
+          New-Item -ItemType Directory -Force -Path webview2_extracted | Out-Null
+          expand $cab.FullName -F:* webview2_extracted
+          if ($LASTEXITCODE -ne 0) { throw "expand.exe failed with exit code $LASTEXITCODE" }
+          $runtimeDir = Get-ChildItem webview2_extracted -Directory | Select-Object -First 1
+          if (-not $runtimeDir) { throw "No extracted runtime folder found" }
+          Move-Item $runtimeDir.FullName build\windows\x64\runner\Release\webview2_runtime
+          if (-not (Test-Path build\windows\x64\runner\Release\webview2_runtime\msedgewebview2.exe)) {
+            throw "msedgewebview2.exe missing after bundling WebView2 runtime"
+          }
       - name: Install Inno Setup
         run: choco install innosetup -y
       - name: Build installer

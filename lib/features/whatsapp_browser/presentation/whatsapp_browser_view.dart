@@ -62,30 +62,50 @@ class WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
       _absProfile = dir.path;
 
       if (Platform.isWindows) {
+        // Ship a pinned WebView2 Fixed Version runtime next to the exe
+        // (installer puts it under <app>\webview2_runtime) instead of
+        // trusting whatever Evergreen build happens to be on the customer's
+        // PC - the Evergreen version was confirmed installed and still
+        // crashed the process during create(). Falls back to the system
+        // runtime when the bundled folder isn't there (e.g. `flutter run`
+        // in dev, or an old install without it).
+        final bundled = '${_exeDir()}${Platform.pathSeparator}webview2_runtime';
+        final useBundled = await Directory(bundled).exists();
+        final browserExecutableFolder = useBundled ? bundled : null;
+
         // getAvailableVersion() only asks the WebView2 loader whether the
         // runtime exists - it does not spin up a browser/environment, so it
         // cannot crash the process. create() below is the risky native call;
         // ruling out "runtime missing" first avoids hitting it needlessly.
         String? runtimeVersion;
         try {
-          runtimeVersion = await WebViewEnvironment.getAvailableVersion();
+          runtimeVersion = await WebViewEnvironment.getAvailableVersion(
+              browserExecutableFolder: browserExecutableFolder);
         } catch (e) {
-          await appLog('WebView2 getAvailableVersion failed: $e');
+          await appLog('WebView2 getAvailableVersion failed (bundled=$useBundled): $e');
         }
         if (runtimeVersion == null || runtimeVersion.isEmpty) {
-          _missingRuntime = true;
-          _fatalError = 'Microsoft Edge WebView2 Runtime is not installed on this PC.\n'
-              'Install it, then reopen this WhatsApp number.';
-          await appLog('WebView2 runtime not found, profile=$_absProfile');
+          if (useBundled) {
+            // The bundled runtime folder exists but WebView2 can't see it -
+            // a packaging problem, not something the user can fix.
+            _fatalError = 'The browser engine bundled with this app is missing or corrupted.\n'
+                'Please reinstall WhatsApp Manager.';
+          } else {
+            _missingRuntime = true;
+            _fatalError = 'Microsoft Edge WebView2 Runtime is not installed on this PC.\n'
+                'Install it, then reopen this WhatsApp number.';
+          }
+          await appLog('WebView2 runtime not found (bundled=$useBundled), profile=$_absProfile');
           if (mounted) setState(() => _initializing = false);
           return;
         }
 
         final fut = _envs.putIfAbsent(_absProfile!, () async {
-          await appLog('WebView2 create() starting, profile=$_absProfile, runtime=$runtimeVersion');
+          await appLog('WebView2 create() starting, profile=$_absProfile, runtime=$runtimeVersion, bundled=$useBundled');
           final env = await WebViewEnvironment.create(
             settings: WebViewEnvironmentSettings(
               userDataFolder: _absProfile!,
+              browserExecutableFolder: browserExecutableFolder,
               // Hard process crashes with no catchable Dart error have been
               // traced to the embedded Chromium GPU process on machines with
               // older/unstable graphics drivers or no real GPU (VMs, RDP).
@@ -117,6 +137,12 @@ class WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
           'Make sure "Microsoft Edge WebView2 Runtime" is installed.\n\n$e';
     }
     if (mounted) setState(() => _initializing = false);
+  }
+
+  String _exeDir() {
+    final exe = Platform.resolvedExecutable;
+    final idx = exe.lastIndexOf(Platform.pathSeparator);
+    return idx == -1 ? exe : exe.substring(0, idx);
   }
 
   String? _findBrowser() {

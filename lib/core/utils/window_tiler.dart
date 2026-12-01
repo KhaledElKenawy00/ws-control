@@ -52,6 +52,47 @@ Future<void> tileWindowsByPid(
   await appLog('tileWindowsByPid: tiled ${hwndAddresses.length} window(s) in a ${cols}x$rows grid');
 }
 
+/// Finds the top-level window owned by process [pid], if any.
+int? findWindowByPid(int pid) {
+  if (!Platform.isWindows) return null;
+  return _findTopLevelWindows({pid})[pid];
+}
+
+/// Screen-space origin and size of this app's own window client area (the
+/// part under the title bar), used to translate a widget's on-screen
+/// position into the coordinates [SetWindowPos] needs for another window.
+({int x, int y, int width, int height})? appWindowScreenRect() {
+  if (!Platform.isWindows) return null;
+  final hwndAddr = findWindowByPid(pid); // dart:io's current-process pid
+  if (hwndAddr == null) return null;
+  final hwnd = HWND(Pointer.fromAddress(hwndAddr));
+
+  final point = calloc<POINT>();
+  final rect = calloc<RECT>();
+  try {
+    point.ref.x = 0;
+    point.ref.y = 0;
+    if (!ClientToScreen(hwnd, point)) return null;
+    if (!GetClientRect(hwnd, rect).value) return null;
+    return (x: point.ref.x, y: point.ref.y, width: rect.ref.right, height: rect.ref.bottom);
+  } finally {
+    calloc.free(point);
+    calloc.free(rect);
+  }
+}
+
+/// Moves/resizes the window owned by process [pid] to the given screen
+/// rectangle and raises it above this app's own window, so it reads as a
+/// "docked" pane of this app even though it's really a separate process.
+void dockWindowByPid(int pid, {required int x, required int y, required int width, required int height}) {
+  if (!Platform.isWindows) return;
+  final hwndAddr = findWindowByPid(pid);
+  if (hwndAddr == null) return;
+  final hwnd = HWND(Pointer.fromAddress(hwndAddr));
+  ShowWindow(hwnd, SW_RESTORE);
+  SetWindowPos(hwnd, HWND_TOP, x, y, width, height, SWP_SHOWWINDOW);
+}
+
 Map<int, int> _findTopLevelWindows(Set<int> wantedPids) {
   final found = <int, int>{};
   if (wantedPids.isEmpty) return found;

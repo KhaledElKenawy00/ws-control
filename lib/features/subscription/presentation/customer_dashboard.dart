@@ -5,9 +5,9 @@ import '../../../core/auth_state.dart';
 import '../../../shared/models/slot_model.dart';
 import '../../../shared/models/license_model.dart';
 import '../../../shared/models/customer_model.dart';
-import '../../whatsapp_browser/presentation/whatsapp_browser_view.dart';
+import '../../whatsapp_browser/data/browser_session.dart';
+import '../../whatsapp_browser/presentation/docked_browser_pane.dart';
 import '../../whatsapp_browser/presentation/qr_connect_screen.dart';
-import '../../../core/utils/window_tiler.dart';
 
 /// What the customer sees for each WhatsApp number he is licensed for.
 class SlotView {
@@ -128,7 +128,14 @@ class _CustomerDashboardState extends ConsumerState<CustomerDashboard> {
         title: Text('Welcome ${_customer?.fullName ?? ''}'),
         actions: [
           IconButton(icon: const Icon(Icons.refresh), onPressed: _load),
-          IconButton(icon: const Icon(Icons.logout), onPressed: () => ref.read(authControllerProvider.notifier).clear()),
+          IconButton(
+            icon: const Icon(Icons.logout),
+            onPressed: () async {
+              // Another customer may log in next: close every number's browser.
+              await BrowserSessionManager.instance.closeAll();
+              await ref.read(authControllerProvider.notifier).clear();
+            },
+          ),
         ],
       ),
       body: Padding(
@@ -185,9 +192,11 @@ class _CustomerDashboardState extends ConsumerState<CustomerDashboard> {
   }
 }
 
-/// All numbers in one window. A slot's WebView is created the first time it is
-/// selected and then kept alive, so every number stays connected while the
-/// customer switches between them.
+/// All numbers in one window, one at a time: pick a number on the left and
+/// its real browser window is glued into the area on the right, following
+/// it exactly when the app is resized or moved. Switching numbers just
+/// hides one window and shows another - every number stays open and
+/// connected in the background.
 class SlotsWorkspace extends StatefulWidget {
   const SlotsWorkspace({super.key, required this.slots, this.initialIndex = 0});
   final List<SlotView> slots;
@@ -198,83 +207,43 @@ class SlotsWorkspace extends StatefulWidget {
 
 class _SlotsWorkspaceState extends State<SlotsWorkspace> {
   late int _index = widget.initialIndex;
-  late final Set<int> _opened = {widget.initialIndex};
-  late final List<GlobalKey<WhatsAppBrowserViewState>> _keys =
-      List.generate(widget.slots.length, (_) => GlobalKey<WhatsAppBrowserViewState>());
+
+  SlotView get _slot => widget.slots[_index];
 
   Future<void> _reset() async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (_) => AlertDialog(
+      builder: (ctx) => AlertDialog(
         title: const Text('Reset this WhatsApp session?'),
         content: const Text('The number will be logged out of this app and a new QR code will be shown.'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Reset')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Reset')),
         ],
       ),
     );
-    if (ok == true) await _keys[_index].currentState?.resetSession();
+    if (ok == true) await BrowserSessionManager.instance.obtain(_slot.profileId).resetSession();
   }
 
-  bool _tiling = false;
-
-  /// Opens every enabled number's browser window (if not already open) and
-  /// arranges them side by side on screen - each stays its own OS process
-  /// and profile, just positioned together instead of scattered.
-  Future<void> _openAllTiled() async {
-    final enabledIdx = [for (var i = 0; i < widget.slots.length; i++) if (widget.slots[i].enabled) i];
-    if (enabledIdx.isEmpty || _tiling) return;
-    setState(() { _tiling = true; _opened.addAll(enabledIdx); });
-
-    // Let the newly-added slots actually build/mount before polling them.
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-
-    final pids = <int>[];
-    final pending = enabledIdx.toSet();
-    final deadline = DateTime.now().add(const Duration(seconds: 20));
-    while (pending.isNotEmpty && DateTime.now().isBefore(deadline)) {
-      for (final i in pending.toList()) {
-        final p = _keys[i].currentState?.pid;
-        if (p != null) {
-          pids.add(p);
-          pending.remove(i);
-        }
-      }
-      if (pending.isNotEmpty) await Future<void>.delayed(const Duration(milliseconds: 300));
-    }
-
-    await tileWindowsByPid(pids);
-    if (mounted) setState(() => _tiling = false);
+  void _openGrid() {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => QrConnectScreen(slots: widget.slots)));
   }
 
   @override
   Widget build(BuildContext context) {
     final slots = widget.slots;
     final enabledIdx = [for (var i = 0; i < slots.length; i++) if (slots[i].enabled) i];
-    final body = IndexedStack(
-      index: _index,
-      children: [
-        for (var i = 0; i < slots.length; i++)
-          (_opened.contains(i) && slots[i].enabled)
-              ? WhatsAppBrowserView(
-                  key: _keys[i],
-                  profileDir: 'WhatsAppManager/profiles/${slots[i].profileId}',
-                )
-              : const SizedBox.shrink(),
-      ],
-    );
     return Scaffold(
       appBar: AppBar(
-        title: Text(slots[_index].name),
+        title: Text(_slot.name),
         actions: [
           if (enabledIdx.length > 1)
-            IconButton(
-              tooltip: 'Open all numbers, tiled on screen',
-              icon: _tiling ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.grid_view),
-              onPressed: _tiling ? null : _openAllTiled,
-            ),
-          IconButton(tooltip: 'Reload', icon: const Icon(Icons.refresh), onPressed: () => _keys[_index].currentState?.reload()),
+            IconButton(tooltip: 'Show all numbers in a grid', icon: const Icon(Icons.grid_view), onPressed: _openGrid),
+          IconButton(
+            tooltip: 'Reload',
+            icon: const Icon(Icons.refresh),
+            onPressed: () => BrowserSessionManager.instance.obtain(_slot.profileId).reload(),
+          ),
           IconButton(tooltip: 'Reset session (new QR)', icon: const Icon(Icons.qr_code_2), onPressed: _reset),
         ],
       ),
@@ -285,10 +254,7 @@ class _SlotsWorkspaceState extends State<SlotsWorkspace> {
               extended: true,
               minExtendedWidth: 170,
               selectedIndex: enabledIdx.contains(_index) ? enabledIdx.indexOf(_index) : 0,
-              onDestinationSelected: (p) => setState(() {
-                _index = enabledIdx[p];
-                _opened.add(_index);
-              }),
+              onDestinationSelected: (p) => setState(() => _index = enabledIdx[p]),
               destinations: [
                 for (final i in enabledIdx)
                   NavigationRailDestination(
@@ -298,7 +264,11 @@ class _SlotsWorkspaceState extends State<SlotsWorkspace> {
                   ),
               ],
             ),
-          Expanded(child: body),
+          Expanded(
+            child: slots[_index].enabled
+                ? DockedBrowserPane(key: ValueKey(_slot.profileId), profileId: _slot.profileId)
+                : const Center(child: Text('This number is disabled by the admin.')),
+          ),
         ],
       ),
     );

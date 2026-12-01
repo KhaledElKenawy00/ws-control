@@ -1,17 +1,18 @@
-import 'dart:async';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import '../../../core/network/cdp_client.dart';
-import '../../../core/utils/window_tiler.dart';
 import '../../subscription/presentation/customer_dashboard.dart' show SlotView;
-import 'whatsapp_browser_view.dart';
+import '../data/browser_session.dart';
+import 'docked_browser_pane.dart';
 
-/// Launches every enabled number's real browser window (same as opening
-/// them individually - own process, own profile) and, on Windows, docks
-/// each one into its own cell of a grid on this one screen by moving/
-/// resizing the real window with Win32 every tick. Nothing is embedded: the
-/// windows are still separate, crash-isolated processes, just positioned to
-/// read as one combined page instead of scattered across the screen.
+/// All enabled numbers on one screen. Every number is its own real browser
+/// process (crash-isolated), but each window is glued onto its tile in this
+/// grid, so together they read as one page of this app:
+/// - the grid always fills the window exactly (no scrolling); making the app
+///   smaller/bigger shrinks/grows every tile, and each window follows its
+///   tile live;
+/// - the column count adapts to the window shape;
+/// - double-click a tile header (or the expand button) to focus one number
+///   full-size, and back.
 class QrConnectScreen extends StatefulWidget {
   const QrConnectScreen({super.key, required this.slots});
   final List<SlotView> slots;
@@ -22,146 +23,188 @@ class QrConnectScreen extends StatefulWidget {
 
 class _QrConnectScreenState extends State<QrConnectScreen> {
   late final List<SlotView> _enabled = widget.slots.where((s) => s.enabled).toList();
-  late final List<GlobalKey<WhatsAppBrowserViewState>> _launchKeys =
-      List.generate(_enabled.length, (_) => GlobalKey<WhatsAppBrowserViewState>());
-  late final List<GlobalKey> _tileKeys = List.generate(_enabled.length, (_) => GlobalKey());
-  final Map<int, CdpClient> _cdp = {};
-  final Set<int> _connected = {};
-  Timer? _dockTimer;
-  Timer? _statusTimer;
+  int? _focused;
 
-  @override
-  void initState() {
-    super.initState();
-    if (Platform.isWindows) {
-      _dockTimer = Timer.periodic(const Duration(milliseconds: 500), (_) => _dockAll());
-    }
-    _statusTimer = Timer.periodic(const Duration(seconds: 2), (_) => _pollStatus());
-  }
+  static const _gap = 6.0;
+  static const _headerH = 34.0;
 
-  void _dockAll() {
-    if (!mounted) return;
-    final appRect = appWindowScreenRect();
-    if (appRect == null) return;
-    // Win32 (SetWindowPos, GetClientRect...) works in physical pixels - this
-    // app is declared PerMonitorV2 DPI-aware (see runner.exe.manifest) so
-    // those calls return real screen pixels. Flutter's own RenderBox
-    // coordinates are logical pixels, scaled by devicePixelRatio to become
-    // physical ones. Mixing the two without converting silently docks every
-    // window at the wrong place/size on any display above 100% scaling.
-    final dpr = MediaQuery.devicePixelRatioOf(context);
-    for (var i = 0; i < _enabled.length; i++) {
-      final pid = _launchKeys[i].currentState?.pid;
-      final box = _tileKeys[i].currentContext?.findRenderObject() as RenderBox?;
-      if (pid == null || box == null || !box.hasSize) continue;
-      final offset = box.localToGlobal(Offset.zero);
-      dockWindowByPid(
-        pid,
-        x: appRect.x + (offset.dx * dpr).round(),
-        y: appRect.y + (offset.dy * dpr).round(),
-        width: (box.size.width * dpr).round(),
-        height: (box.size.height * dpr).round(),
-      );
-    }
-  }
-
-  Future<void> _pollStatus() async {
-    for (var i = 0; i < _enabled.length; i++) {
-      if (_connected.contains(i)) continue;
-      final port = _launchKeys[i].currentState?.debugPort;
-      if (port == null) continue;
-
-      var client = _cdp[i];
-      if (client == null) {
-        client = await CdpClient.connect(port);
-        if (client == null) continue;
-        _cdp[i] = client;
-      }
-
-      if (await client.isLoggedIn()) {
-        if (mounted) setState(() => _connected.add(i));
-        await client.dispose();
-        _cdp.remove(i);
+  /// Picks the column count that gives the biggest usable tiles, preferring
+  /// tiles a bit wider than tall (WhatsApp Web's layout likes width).
+  int _bestColumns(int n, double w, double h) {
+    var best = 1;
+    var bestScore = -1.0;
+    for (var cols = 1; cols <= n; cols++) {
+      final rows = (n / cols).ceil();
+      final cw = (w - _gap * (cols - 1)) / cols;
+      final ch = (h - _gap * (rows - 1)) / rows - _headerH;
+      if (cw <= 0 || ch <= 0) continue;
+      final score = cw < ch * 1.4 ? cw : ch * 1.4;
+      if (score > bestScore) {
+        bestScore = score;
+        best = cols;
       }
     }
+    return best;
   }
 
-  @override
-  void dispose() {
-    _dockTimer?.cancel();
-    _statusTimer?.cancel();
-    for (final c in _cdp.values) {
-      c.dispose();
-    }
-    super.dispose();
+  void _toggleFocus(int i) => setState(() => _focused = _focused == i ? null : i);
+
+  Future<void> _reset(SlotView slot) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Reset "${slot.name}"?'),
+        content: const Text('The number will be logged out of this app and a new QR code will be shown.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Reset')),
+        ],
+      ),
+    );
+    if (ok == true) await BrowserSessionManager.instance.obtain(slot.profileId).resetSession();
   }
 
   @override
   Widget build(BuildContext context) {
+    final f = _focused;
     return Scaffold(
-      appBar: AppBar(title: Text('${_enabled.length} WhatsApp number(s)')),
-      body: Stack(
-        children: [
-          // Keeps each slot's real browser launch running - never painted
-          // here; on Windows the real window gets docked over its tile
-          // below instead, on other platforms it just opens its own window.
-          Offstage(
-            child: Column(
-              children: [
-                for (var i = 0; i < _enabled.length; i++)
-                  WhatsAppBrowserView(
-                    key: _launchKeys[i],
-                    profileDir: 'WhatsAppManager/profiles/${_enabled[i].profileId}',
-                  ),
-              ],
-            ),
-          ),
-          if (_enabled.isEmpty)
-            const Center(child: Text('No enabled WhatsApp numbers on this license.'))
-          else
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: GridView.builder(
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 3,
-                  mainAxisSpacing: 8,
-                  crossAxisSpacing: 8,
-                  childAspectRatio: 0.8,
-                ),
-                itemCount: _enabled.length,
-                itemBuilder: (ctx, i) {
-                  final connected = _connected.contains(i);
-                  return Card(
-                    clipBehavior: Clip.antiAlias,
-                    child: Column(
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          child: Row(
-                            children: [
-                              Expanded(child: Text(_enabled[i].name, overflow: TextOverflow.ellipsis)),
-                              if (connected) const Icon(Icons.check_circle, color: Colors.green, size: 16),
-                            ],
-                          ),
-                        ),
-                        Expanded(
-                          child: Container(
-                            key: _tileKeys[i],
-                            color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                            alignment: Alignment.center,
-                            child: Platform.isWindows
-                                ? null
-                                : const Text('Opened in its own window', textAlign: TextAlign.center),
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
+      appBar: AppBar(
+        title: Text(f != null ? _enabled[f].name : '${_enabled.length} WhatsApp number(s)'),
+        actions: [
+          if (f != null)
+            IconButton(
+              tooltip: 'Back to grid',
+              icon: const Icon(Icons.grid_view),
+              onPressed: () => setState(() => _focused = null),
             ),
         ],
       ),
+      body: _enabled.isEmpty
+          ? const Center(child: Text('No enabled WhatsApp numbers on this license.'))
+          : Padding(
+              padding: const EdgeInsets.all(_gap),
+              child: f != null ? _tile(f) : LayoutBuilder(builder: (ctx, c) => _grid(c)),
+            ),
+    );
+  }
+
+  Widget _grid(BoxConstraints c) {
+    final n = _enabled.length;
+    final cols = _bestColumns(n, c.maxWidth, c.maxHeight);
+    final rows = (n / cols).ceil();
+    return Column(
+      children: [
+        for (var r = 0; r < rows; r++) ...[
+          if (r > 0) const SizedBox(height: _gap),
+          Expanded(
+            child: Row(
+              children: [
+                for (var col = 0; col < cols; col++) ...[
+                  if (col > 0) const SizedBox(width: _gap),
+                  Expanded(
+                    child: (r * cols + col) < n ? _tile(r * cols + col) : const SizedBox.shrink(),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _tile(int i) {
+    final slot = _enabled[i];
+    final focused = _focused == i;
+    return Material(
+      key: ValueKey('tile-${slot.profileId}'),
+      elevation: 1,
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          GestureDetector(
+            onDoubleTap: () => _toggleFocus(i),
+            child: SizedBox(
+              height: _headerH,
+              child: _TileHeader(
+                slot: slot,
+                focused: focused,
+                onFocus: () => _toggleFocus(i),
+                onReset: () => _reset(slot),
+              ),
+            ),
+          ),
+          Expanded(child: DockedBrowserPane(profileId: slot.profileId)),
+        ],
+      ),
+    );
+  }
+}
+
+class _TileHeader extends StatelessWidget {
+  const _TileHeader({required this.slot, required this.focused, required this.onFocus, required this.onReset});
+  final SlotView slot;
+  final bool focused;
+  final VoidCallback onFocus;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final session = BrowserSessionManager.instance.obtain(slot.profileId);
+    return ListenableBuilder(
+      listenable: session,
+      builder: (context, _) {
+        final (color, tip) = switch ((session.status, session.page)) {
+          (SessionStatus.running, WaPageState.connected) => (Colors.green, 'Connected'),
+          (SessionStatus.running, WaPageState.qr) => (Colors.orange, 'Waiting for QR scan'),
+          (SessionStatus.running, _) => (Colors.blueGrey, 'Loading'),
+          (SessionStatus.starting, _) => (Colors.blueGrey, 'Starting'),
+          (SessionStatus.closed, _) => (Colors.grey, 'Closed'),
+          _ => (Colors.red, 'Error'),
+        };
+        const small = BoxConstraints.tightFor(width: 30, height: 30);
+        return Padding(
+          padding: const EdgeInsets.only(left: 10, right: 2),
+          child: Row(
+            children: [
+              Tooltip(
+                message: tip,
+                child: Container(width: 10, height: 10, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(slot.name, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleSmall),
+              ),
+              IconButton(
+                tooltip: 'Reload',
+                constraints: small,
+                padding: EdgeInsets.zero,
+                iconSize: 18,
+                icon: const Icon(Icons.refresh),
+                onPressed: session.reload,
+              ),
+              IconButton(
+                tooltip: 'Reset session (new QR)',
+                constraints: small,
+                padding: EdgeInsets.zero,
+                iconSize: 18,
+                icon: const Icon(Icons.qr_code_2),
+                onPressed: onReset,
+              ),
+              IconButton(
+                tooltip: focused ? 'Back to grid' : 'Focus this number',
+                constraints: small,
+                padding: EdgeInsets.zero,
+                iconSize: 18,
+                icon: Icon(focused ? Icons.close_fullscreen : Icons.open_in_full),
+                onPressed: onFocus,
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

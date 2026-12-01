@@ -15,6 +15,9 @@ jobs:
           channel: stable
       - run: flutter pub get
       - run: flutter build windows --release
+        env:
+          CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
+          CXXFLAGS: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
       - name: Zip release
         shell: pwsh
         run: |

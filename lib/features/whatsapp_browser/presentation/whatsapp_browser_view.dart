@@ -2,6 +2,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:path_provider/path_provider.dart';
+import '../../../core/utils/app_log.dart';
+
+const _webView2DownloadUrl = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703';
 
 /// One isolated WhatsApp Web session (own cookies / IndexedDB / localStorage).
 class WhatsAppBrowserView extends StatefulWidget {
@@ -30,6 +33,7 @@ class WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
   String? _fatalError; // environment/browser could not start
   String? _loadError; // page failed to load (recoverable via Retry)
   String? _absProfile;
+  bool _missingRuntime = false; // WebView2 Runtime not installed
 
   @override
   void initState() {
@@ -58,16 +62,38 @@ class WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
       _absProfile = dir.path;
 
       if (Platform.isWindows) {
-        final fut = _envs.putIfAbsent(
-          _absProfile!,
-          () => WebViewEnvironment.create(
+        // getAvailableVersion() only asks the WebView2 loader whether the
+        // runtime exists - it does not spin up a browser/environment, so it
+        // cannot crash the process. create() below is the risky native call;
+        // ruling out "runtime missing" first avoids hitting it needlessly.
+        String? runtimeVersion;
+        try {
+          runtimeVersion = await WebViewEnvironment.getAvailableVersion();
+        } catch (e) {
+          await appLog('WebView2 getAvailableVersion failed: $e');
+        }
+        if (runtimeVersion == null || runtimeVersion.isEmpty) {
+          _missingRuntime = true;
+          _fatalError = 'Microsoft Edge WebView2 Runtime is not installed on this PC.\n'
+              'Install it, then reopen this WhatsApp number.';
+          await appLog('WebView2 runtime not found, profile=$_absProfile');
+          if (mounted) setState(() => _initializing = false);
+          return;
+        }
+
+        final fut = _envs.putIfAbsent(_absProfile!, () async {
+          await appLog('WebView2 create() starting, profile=$_absProfile, runtime=$runtimeVersion');
+          final env = await WebViewEnvironment.create(
             settings: WebViewEnvironmentSettings(userDataFolder: _absProfile!),
-          ),
-        );
+          );
+          await appLog('WebView2 create() succeeded, profile=$_absProfile');
+          return env;
+        });
         try {
           _env = await fut;
         } catch (e) {
           _envs.remove(_absProfile!); // allow a clean retry next time
+          await appLog('WebView2 create() threw, profile=$_absProfile: $e');
           rethrow;
         }
       } else if (Platform.isLinux) {
@@ -129,7 +155,19 @@ class WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: SelectableText(_fatalError!, textAlign: TextAlign.center),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SelectableText(_fatalError!, textAlign: TextAlign.center),
+              if (_missingRuntime) ...[
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: () => Process.start('explorer', [_webView2DownloadUrl]),
+                  child: const Text('Open download page'),
+                ),
+              ],
+            ],
+          ),
         ),
       );
     }

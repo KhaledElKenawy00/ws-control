@@ -4,26 +4,43 @@ import '../../subscription/presentation/customer_dashboard.dart' show SlotView;
 import '../data/browser_session.dart';
 import 'docked_browser_pane.dart';
 
-/// All enabled numbers on one screen. Every number is its own real browser
-/// process (crash-isolated), but each window is glued onto its tile in this
-/// grid, so together they read as one page of this app:
+/// All enabled numbers on one screen, open at once. Every number is its own
+/// real browser process (crash-isolated, own profile/session), but each
+/// window is glued onto its tile in this grid, so together they read as one
+/// page of this app:
 /// - the grid always fills the window exactly (no scrolling); making the app
 ///   smaller/bigger shrinks/grows every tile, and each window follows its
 ///   tile live;
 /// - the column count adapts to the window shape;
 /// - double-click a tile header (or the expand button) to focus one number
 ///   full-size, and back.
-class QrConnectScreen extends StatefulWidget {
-  const QrConnectScreen({super.key, required this.slots});
+///
+/// This is the only workspace screen: there is no per-number tab/rail, so
+/// every authorized number stays visible (and connected) by default, with
+/// the option to zoom into one.
+class WhatsAppWorkspace extends StatefulWidget {
+  const WhatsAppWorkspace({super.key, required this.slots, this.initialFocusProfileId});
   final List<SlotView> slots;
 
+  /// If set, the number with this `profileId` opens already focused instead
+  /// of the grid (e.g. the customer picked one number's "Open" button).
+  final String? initialFocusProfileId;
+
   @override
-  State<QrConnectScreen> createState() => _QrConnectScreenState();
+  State<WhatsAppWorkspace> createState() => _WhatsAppWorkspaceState();
 }
 
-class _QrConnectScreenState extends State<QrConnectScreen> {
+class _WhatsAppWorkspaceState extends State<WhatsAppWorkspace> {
   late final List<SlotView> _enabled = widget.slots.where((s) => s.enabled).toList();
-  int? _focused;
+  late int? _focused = switch (widget.initialFocusProfileId) {
+    final id? => _indexOrNull(_enabled, id),
+    null => null,
+  };
+
+  static int? _indexOrNull(List<SlotView> list, String profileId) {
+    final i = list.indexWhere((s) => s.profileId == profileId);
+    return i == -1 ? null : i;
+  }
 
   static const _gap = 6.0;
   static const _headerH = 34.0;

@@ -6,8 +6,7 @@ import '../../../shared/models/slot_model.dart';
 import '../../../shared/models/license_model.dart';
 import '../../../shared/models/customer_model.dart';
 import '../../whatsapp_browser/data/browser_session.dart';
-import '../../whatsapp_browser/presentation/docked_browser_pane.dart';
-import '../../whatsapp_browser/presentation/qr_connect_screen.dart';
+import '../../whatsapp_browser/presentation/whatsapp_workspace_screen.dart';
 
 /// What the customer sees for each WhatsApp number he is licensed for.
 class SlotView {
@@ -98,13 +97,13 @@ class _CustomerDashboardState extends ConsumerState<CustomerDashboard> {
 
   void _open(List<SlotView> slots, int index) {
     Navigator.push(context, MaterialPageRoute(
-      builder: (_) => SlotsWorkspace(slots: slots, initialIndex: index),
+      builder: (_) => WhatsAppWorkspace(slots: slots, initialFocusProfileId: slots[index].profileId),
     ));
   }
 
-  void _connectAll(List<SlotView> slots) {
+  void _openWorkspace(List<SlotView> slots) {
     Navigator.push(context, MaterialPageRoute(
-      builder: (_) => QrConnectScreen(slots: slots),
+      builder: (_) => WhatsAppWorkspace(slots: slots),
     ));
   }
 
@@ -155,9 +154,9 @@ class _CustomerDashboardState extends ConsumerState<CustomerDashboard> {
               Padding(
                 padding: const EdgeInsets.only(bottom: 16),
                 child: FilledButton.icon(
-                  onPressed: () => _connectAll(slots),
-                  icon: const Icon(Icons.qr_code_2),
-                  label: const Text('Connect all numbers (one QR grid)'),
+                  onPressed: () => _openWorkspace(slots),
+                  icon: const Icon(Icons.grid_view),
+                  label: const Text('Open WhatsApp workspace (all numbers)'),
                 ),
               ),
             Expanded(
@@ -192,85 +191,3 @@ class _CustomerDashboardState extends ConsumerState<CustomerDashboard> {
   }
 }
 
-/// All numbers in one window, one at a time: pick a number on the left and
-/// its real browser window is glued into the area on the right, following
-/// it exactly when the app is resized or moved. Switching numbers just
-/// hides one window and shows another - every number stays open and
-/// connected in the background.
-class SlotsWorkspace extends StatefulWidget {
-  const SlotsWorkspace({super.key, required this.slots, this.initialIndex = 0});
-  final List<SlotView> slots;
-  final int initialIndex;
-  @override
-  State<SlotsWorkspace> createState() => _SlotsWorkspaceState();
-}
-
-class _SlotsWorkspaceState extends State<SlotsWorkspace> {
-  late int _index = widget.initialIndex;
-
-  SlotView get _slot => widget.slots[_index];
-
-  Future<void> _reset() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Reset this WhatsApp session?'),
-        content: const Text('The number will be logged out of this app and a new QR code will be shown.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Reset')),
-        ],
-      ),
-    );
-    if (ok == true) await BrowserSessionManager.instance.obtain(_slot.profileId).resetSession();
-  }
-
-  void _openGrid() {
-    Navigator.push(context, MaterialPageRoute(builder: (_) => QrConnectScreen(slots: widget.slots)));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final slots = widget.slots;
-    final enabledIdx = [for (var i = 0; i < slots.length; i++) if (slots[i].enabled) i];
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(_slot.name),
-        actions: [
-          if (enabledIdx.length > 1)
-            IconButton(tooltip: 'Show all numbers in a grid', icon: const Icon(Icons.grid_view), onPressed: _openGrid),
-          IconButton(
-            tooltip: 'Reload',
-            icon: const Icon(Icons.refresh),
-            onPressed: () => BrowserSessionManager.instance.obtain(_slot.profileId).reload(),
-          ),
-          IconButton(tooltip: 'Reset session (new QR)', icon: const Icon(Icons.qr_code_2), onPressed: _reset),
-        ],
-      ),
-      body: Row(
-        children: [
-          if (enabledIdx.length > 1)
-            NavigationRail(
-              extended: true,
-              minExtendedWidth: 170,
-              selectedIndex: enabledIdx.contains(_index) ? enabledIdx.indexOf(_index) : 0,
-              onDestinationSelected: (p) => setState(() => _index = enabledIdx[p]),
-              destinations: [
-                for (final i in enabledIdx)
-                  NavigationRailDestination(
-                    icon: const Icon(Icons.chat_outlined),
-                    selectedIcon: const Icon(Icons.chat),
-                    label: Text(slots[i].name),
-                  ),
-              ],
-            ),
-          Expanded(
-            child: slots[_index].enabled
-                ? DockedBrowserPane(key: ValueKey(_slot.profileId), profileId: _slot.profileId)
-                : const Center(child: Text('This number is disabled by the admin.')),
-          ),
-        ],
-      ),
-    );
-  }
-}

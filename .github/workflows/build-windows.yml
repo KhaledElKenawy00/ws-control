@@ -21,15 +21,17 @@ jobs:
         env:
           CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
           CXXFLAGS: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
-      - name: Zip release
+      - name: Install Inno Setup
+        run: choco install innosetup -y
+      - name: Build installer
         shell: pwsh
         run: |
-          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath WhatsAppManager-windows.zip
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ github.run_number }}
           name: WhatsApp Manager v${{ github.run_number }}
-          files: WhatsAppManager-windows.zip
+          files: build\installer\WhatsAppManagerSetup.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

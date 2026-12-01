@@ -84,7 +84,15 @@ class WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
         final fut = _envs.putIfAbsent(_absProfile!, () async {
           await appLog('WebView2 create() starting, profile=$_absProfile, runtime=$runtimeVersion');
           final env = await WebViewEnvironment.create(
-            settings: WebViewEnvironmentSettings(userDataFolder: _absProfile!),
+            settings: WebViewEnvironmentSettings(
+              userDataFolder: _absProfile!,
+              // Hard process crashes with no catchable Dart error have been
+              // traced to the embedded Chromium GPU process on machines with
+              // older/unstable graphics drivers or no real GPU (VMs, RDP).
+              // Forcing software rendering trades some rendering perf for not
+              // taking the whole app down.
+              additionalBrowserArguments: '--disable-gpu',
+            ),
           );
           await appLog('WebView2 create() succeeded, profile=$_absProfile');
           return env;

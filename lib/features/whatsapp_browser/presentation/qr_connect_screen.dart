@@ -40,8 +40,16 @@ class _QrConnectScreenState extends State<QrConnectScreen> {
   }
 
   void _dockAll() {
+    if (!mounted) return;
     final appRect = appWindowScreenRect();
     if (appRect == null) return;
+    // Win32 (SetWindowPos, GetClientRect...) works in physical pixels - this
+    // app is declared PerMonitorV2 DPI-aware (see runner.exe.manifest) so
+    // those calls return real screen pixels. Flutter's own RenderBox
+    // coordinates are logical pixels, scaled by devicePixelRatio to become
+    // physical ones. Mixing the two without converting silently docks every
+    // window at the wrong place/size on any display above 100% scaling.
+    final dpr = MediaQuery.devicePixelRatioOf(context);
     for (var i = 0; i < _enabled.length; i++) {
       final pid = _launchKeys[i].currentState?.pid;
       final box = _tileKeys[i].currentContext?.findRenderObject() as RenderBox?;
@@ -49,10 +57,10 @@ class _QrConnectScreenState extends State<QrConnectScreen> {
       final offset = box.localToGlobal(Offset.zero);
       dockWindowByPid(
         pid,
-        x: appRect.x + offset.dx.round(),
-        y: appRect.y + offset.dy.round(),
-        width: box.size.width.round(),
-        height: box.size.height.round(),
+        x: appRect.x + (offset.dx * dpr).round(),
+        y: appRect.y + (offset.dy * dpr).round(),
+        width: (box.size.width * dpr).round(),
+        height: (box.size.height * dpr).round(),
       );
     }
   }

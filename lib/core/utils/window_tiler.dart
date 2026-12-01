@@ -58,13 +58,21 @@ int? findWindowByPid(int pid) {
   return _findTopLevelWindows({pid})[pid];
 }
 
+bool _loggedNoOwnWindow = false;
+
 /// Screen-space origin and size of this app's own window client area (the
 /// part under the title bar), used to translate a widget's on-screen
 /// position into the coordinates [SetWindowPos] needs for another window.
 ({int x, int y, int width, int height})? appWindowScreenRect() {
   if (!Platform.isWindows) return null;
   final hwndAddr = findWindowByPid(pid); // dart:io's current-process pid
-  if (hwndAddr == null) return null;
+  if (hwndAddr == null) {
+    if (!_loggedNoOwnWindow) {
+      _loggedNoOwnWindow = true;
+      appLog('appWindowScreenRect: could not find this app\'s own window (pid=$pid)');
+    }
+    return null;
+  }
   final hwnd = HWND(Pointer.fromAddress(hwndAddr));
 
   final point = calloc<POINT>();
@@ -81,16 +89,27 @@ int? findWindowByPid(int pid) {
   }
 }
 
+final _loggedDockedPids = <int>{};
+final _loggedMissingPids = <int>{};
+
 /// Moves/resizes the window owned by process [pid] to the given screen
 /// rectangle and raises it above this app's own window, so it reads as a
 /// "docked" pane of this app even though it's really a separate process.
 void dockWindowByPid(int pid, {required int x, required int y, required int width, required int height}) {
   if (!Platform.isWindows) return;
   final hwndAddr = findWindowByPid(pid);
-  if (hwndAddr == null) return;
+  if (hwndAddr == null) {
+    if (_loggedMissingPids.add(pid)) {
+      appLog('dockWindowByPid: no window found yet for pid=$pid');
+    }
+    return;
+  }
   final hwnd = HWND(Pointer.fromAddress(hwndAddr));
   ShowWindow(hwnd, SW_RESTORE);
   SetWindowPos(hwnd, HWND_TOP, x, y, width, height, SWP_SHOWWINDOW);
+  if (_loggedDockedPids.add(pid)) {
+    appLog('dockWindowByPid: pid=$pid docked at x=$x y=$y width=$width height=$height');
+  }
 }
 
 Map<int, int> _findTopLevelWindows(Set<int> wantedPids) {

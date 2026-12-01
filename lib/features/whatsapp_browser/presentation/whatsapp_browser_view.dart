@@ -14,6 +14,7 @@ class WhatsAppBrowserView extends StatefulWidget {
 
 class _WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
   WebViewEnvironment? _env;
+  InAppWebViewController? _controller;
   bool _loading = true;
   String? _error;
   String? _absProfile;
@@ -87,7 +88,8 @@ class _WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
         ),
       );
     }
-    return InAppWebView(
+    return Stack(children: [
+      InAppWebView(
       webViewEnvironment: _env,
       initialUrlRequest: URLRequest(url: WebUri(widget.url)),
       initialSettings: InAppWebViewSettings(
@@ -101,6 +103,15 @@ class _WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
       onReceivedError: (c, request, error) {
         if (mounted) setState(() => _error = 'Failed to load: ${error.description}');
       },
-    );
+      onWebViewCreated: (c) => _controller = c,
+    ),
+      Positioned(
+        bottom: 12, right: 12,
+        child: FloatingActionButton.small(
+          onPressed: () => _controller?.reload(),
+          child: const Icon(Icons.refresh),
+        ),
+      ),
+    ]);
   }
 }

@@ -168,6 +168,24 @@ class _LicensesTabState extends ConsumerState<_LicensesTab> {
       if (mounted) setState(() { _licenses = l.data as List<dynamic>; _customers = c.data as List<dynamic>; });
     } catch (e) { if (mounted) setState(() => _err = e.toString()); }
   }
+  Future<void> _syncSlots(String licenseId, int max) async {
+    final api = ref.read(apiClientProvider).dio;
+    final r = await api.get('/admin/licenses/$licenseId/slots');
+    final raw = r.data;
+    final list = raw is List ? raw : (raw is Map && raw['data'] is List ? raw['data'] as List : <dynamic>[]);
+    final byNumber = <int, Map<String, dynamic>>{};
+    for (final e in list) { final m = e as Map<String, dynamic>; byNumber[m['slot_number'] as int] = m; }
+    for (var i = 1; i <= max; i++) {
+      if (!byNumber.containsKey(i)) {
+        await api.post('/admin/licenses/$licenseId/slots', data: {'slot_number': i, 'display_name': 'WhatsApp $i', 'is_enabled': true});
+      }
+    }
+    for (final m in byNumber.values) {
+      if ((m['slot_number'] as int) > max && m['is_enabled'] == true) {
+        await api.put('/admin/whatsapp-slots/${m['id']}', data: {'is_enabled': false});
+      }
+    }
+  }
   Future<void> _create() async {
     String? custId;
     final maxComp = TextEditingController(text: '1');
@@ -199,12 +217,16 @@ class _LicensesTabState extends ConsumerState<_LicensesTab> {
     final r = await api.post('/admin/licenses', data: {
       'customer_id': custId,
       'max_computers': int.tryParse(maxComp.text) ?? 1,
-      'max_whatsapp_slots': int.tryParse(maxSlots.text) ?? 5,
+      'max_whatsapp_slots': (int.tryParse(maxSlots.text) ?? 5).clamp(1, 50).toInt(),
       'starts_at': DateTime.now().toIso8601String(),
       'expires_at': exp.toIso8601String(),
     });
     final data = r.data as Map<String, dynamic>;
     if (mounted) setState(() => _lastCode = data['activation_code'] as String?);
+    final newId = (data['id'] ?? (data['license'] is Map ? data['license']['id'] : null)) as String?;
+    if (newId != null) {
+      try { await _syncSlots(newId, (int.tryParse(maxSlots.text) ?? 5).clamp(1, 50).toInt()); } catch (_) {}
+    }
     await _load();
   }
   Future<void> _action(String id, String act) async {
@@ -239,8 +261,9 @@ class _LicensesTabState extends ConsumerState<_LicensesTab> {
     final api = ref.read(apiClientProvider).dio;
     await api.put('/admin/licenses/${l['id']}', data: {
       'max_computers': int.tryParse(comp.text) ?? l['max_computers'],
-      'max_whatsapp_slots': int.tryParse(slots.text) ?? l['max_whatsapp_slots'],
+      'max_whatsapp_slots': (int.tryParse(slots.text) ?? l['max_whatsapp_slots'] as int).clamp(1, 50).toInt(),
     });
+    try { await _syncSlots(l['id'] as String, (int.tryParse(slots.text) ?? l['max_whatsapp_slots'] as int).clamp(1, 50).toInt()); } catch (_) {}
     await _load();
   }
 
@@ -351,9 +374,17 @@ class _SlotsTabState extends ConsumerState<_SlotsTab> {
       actions: [TextButton(onPressed: ()=>Navigator.pop(context,false), child: const Text('Cancel')), FilledButton(onPressed: ()=>Navigator.pop(context,true), child: const Text('Create'))],
     ));
     if (ok != true) return;
+    final lic = _licenses.firstWhere((l) => l['id'] == _licId, orElse: () => null);
+    final maxAllowed = (lic?['max_whatsapp_slots'] as int?) ?? 5;
+    final n = int.tryParse(numCtrl.text) ?? 1;
+    final exists = _slots.any((s) => s['slot_number'] == n);
+    if (n < 1 || n > maxAllowed || exists) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(exists ? 'Slot $n already exists' : 'Slot number must be 1..$maxAllowed (license limit)')));
+      return;
+    }
     final api = ref.read(apiClientProvider).dio;
     await api.post('/admin/licenses/$_licId/slots', data: {
-      'slot_number': int.tryParse(numCtrl.text) ?? 1,
+      'slot_number': n,
       'display_name': nameCtrl.text.trim(),
       'is_enabled': true,
     });

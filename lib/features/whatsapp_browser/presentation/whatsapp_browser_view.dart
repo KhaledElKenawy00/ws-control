@@ -1,22 +1,34 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:path_provider/path_provider.dart';
 
+/// One isolated WhatsApp Web session (own cookies / IndexedDB / localStorage).
 class WhatsAppBrowserView extends StatefulWidget {
-  const WhatsAppBrowserView({super.key, required this.profileDir, this.url = 'https://web.whatsapp.com'});
+  const WhatsAppBrowserView({
+    super.key,
+    required this.profileDir,
+    this.url = 'https://web.whatsapp.com',
+  });
   final String profileDir;
   final String url;
 
   @override
-  State<WhatsAppBrowserView> createState() => _WhatsAppBrowserViewState();
+  State<WhatsAppBrowserView> createState() => WhatsAppBrowserViewState();
 }
 
-class _WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
+class WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
+  // WebView2 must never get two environments for the same user-data folder
+  // inside one process (that was crashing the app when a slot was re-opened).
+  // So: one environment per folder, created once, cached for the app lifetime.
+  static final Map<String, Future<WebViewEnvironment>> _envs = {};
+
   WebViewEnvironment? _env;
   InAppWebViewController? _controller;
-  bool _loading = true;
-  String? _error;
+  bool _initializing = true;
+  bool _pageLoading = true;
+  String? _fatalError; // environment/browser could not start
+  String? _loadError; // page failed to load (recoverable via Retry)
   String? _absProfile;
 
   @override
@@ -25,30 +37,53 @@ class _WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
     _init();
   }
 
+  Future<String> _baseDir() async {
+    final base = (await getApplicationSupportDirectory()).path;
+    // WebView2 can fail when the user-data path has non-ASCII characters
+    // (e.g. an Arabic Windows user name). Fall back to a plain ASCII path.
+    if (Platform.isWindows && base.runes.any((r) => r > 127)) {
+      final pub = Platform.environment['PUBLIC'] ?? r'C:\Users\Public';
+      return '$pub${Platform.pathSeparator}WhatsAppManager';
+    }
+    return base;
+  }
+
   Future<void> _init() async {
     try {
-      final base = await getApplicationSupportDirectory();
-      final dir = Directory('${base.path}/${widget.profileDir}');
+      final safe = widget.profileDir.replaceAll(RegExp(r'[^A-Za-z0-9_\-/\\]'), '_');
+      final base = await _baseDir();
+      final full = '$base/$safe'.replaceAll(RegExp(r'[\\/]+'), Platform.pathSeparator);
+      final dir = Directory(full);
       if (!await dir.exists()) await dir.create(recursive: true);
       _absProfile = dir.path;
-      if (Platform.isWindows || Platform.isMacOS) {
-        _env = await WebViewEnvironment.create(
-          settings: WebViewEnvironmentSettings(userDataFolder: _absProfile!),
+
+      if (Platform.isWindows) {
+        final fut = _envs.putIfAbsent(
+          _absProfile!,
+          () => WebViewEnvironment.create(
+            settings: WebViewEnvironmentSettings(userDataFolder: _absProfile!),
+          ),
         );
+        try {
+          _env = await fut;
+        } catch (e) {
+          _envs.remove(_absProfile!); // allow a clean retry next time
+          rethrow;
+        }
       } else if (Platform.isLinux) {
         final browser = _findBrowser();
         if (browser != null) {
           await Process.start(browser, ['--user-data-dir=$_absProfile', '--new-window', widget.url]);
         } else {
-          _error = 'No Chrome/Chromium found.';
+          _fatalError = 'No Chrome/Chromium found.';
         }
       }
     } catch (e) {
-      _error = e.toString();
+      _fatalError = 'Could not start the browser engine.\n'
+          'Make sure "Microsoft Edge WebView2 Runtime" is installed.\n\n$e';
     }
-    if (mounted) setState(() => _loading = false);
+    if (mounted) setState(() => _initializing = false);
   }
-
 
   String? _findBrowser() {
     for (final name in ['google-chrome', 'google-chrome-stable', 'chromium-browser', 'chromium']) {
@@ -59,10 +94,45 @@ class _WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
     return null;
   }
 
+  Future<void> reload() async {
+    if (mounted) setState(() => _loadError = null);
+    await _controller?.reload();
+  }
+
+  /// Wipes the WhatsApp session of this slot -> a fresh QR code is shown.
+  Future<void> resetSession() async {
+    final c = _controller;
+    if (c == null) return;
+    await c.evaluateJavascript(source: '''
+(async () => {
+  try {
+    localStorage.clear(); sessionStorage.clear();
+    if (indexedDB.databases) {
+      const dbs = await indexedDB.databases();
+      for (const d of dbs) { if (d.name) indexedDB.deleteDatabase(d.name); }
+    }
+    const regs = await navigator.serviceWorker.getRegistrations();
+    for (const r of regs) { await r.unregister(); }
+    const keys = await caches.keys();
+    for (const k of keys) { await caches.delete(k); }
+  } catch (e) {}
+})();
+''');
+    await Future.delayed(const Duration(milliseconds: 800));
+    await c.loadUrl(urlRequest: URLRequest(url: WebUri(widget.url)));
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (_loading) return const Center(child: CircularProgressIndicator());
-    if (_error != null) return Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error!, textAlign: TextAlign.center)));
+    if (_initializing) return const Center(child: CircularProgressIndicator());
+    if (_fatalError != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: SelectableText(_fatalError!, textAlign: TextAlign.center),
+        ),
+      );
+    }
     if (Platform.isLinux) {
       return Center(
         child: Padding(
@@ -79,7 +149,9 @@ class _WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
               FilledButton(
                 onPressed: () {
                   final b = _findBrowser();
-                  if (b != null) Process.start(b, ['--user-data-dir=$_absProfile', '--new-window', widget.url]);
+                  if (b != null) {
+                    Process.start(b, ['--user-data-dir=$_absProfile', '--new-window', widget.url]);
+                  }
                 },
                 child: const Text('Reopen WhatsApp Web'),
               ),
@@ -89,30 +161,51 @@ class _WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
       );
     }
     return Stack(children: [
-      Positioned.fill(child: InAppWebView(
-      webViewEnvironment: _env,
-      initialUrlRequest: URLRequest(url: WebUri(widget.url)),
-      initialSettings: InAppWebViewSettings(
-        javaScriptEnabled: true,
-        domStorageEnabled: true,
-        thirdPartyCookiesEnabled: true,
-        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-      ),
-      onLoadStart: (c, url) => debugPrint('LOAD START $url'),
-      onLoadStop: (c, url) => debugPrint('LOAD STOP $url'),
-      onReceivedError: (c, request, error) {
-        if (mounted) setState(() => _error = 'Failed to load: ${error.description}');
-      },
-      onWebViewCreated: (c) => _controller = c,
-    ),
-    ),
-      Positioned(
-        bottom: 12, right: 12,
-        child: FloatingActionButton.small(
-          onPressed: () => _controller?.reload(),
-          child: const Icon(Icons.refresh),
+      Positioned.fill(
+        child: InAppWebView(
+          webViewEnvironment: _env,
+          initialUrlRequest: URLRequest(url: WebUri(widget.url)),
+          // NOTE: no custom userAgent on purpose. The old hard-coded
+          // "Chrome/124" UA is too old for WhatsApp Web, which then shows the
+          // "update your browser" page instead of the QR code.
+          initialSettings: InAppWebViewSettings(
+            javaScriptEnabled: true,
+            domStorageEnabled: true,
+            thirdPartyCookiesEnabled: true,
+          ),
+          onWebViewCreated: (c) => _controller = c,
+          onLoadStart: (c, url) {
+            if (mounted) setState(() { _pageLoading = true; _loadError = null; });
+          },
+          onLoadStop: (c, url) {
+            if (mounted) setState(() => _pageLoading = false);
+          },
+          onReceivedError: (c, request, error) {
+            // Only a failed MAIN page matters. Sub-resource errors used to
+            // replace the whole WebView with an error text -> QR never loaded.
+            if (request.isForMainFrame == true && mounted) {
+              setState(() { _pageLoading = false; _loadError = error.description; });
+            }
+          },
         ),
       ),
+      if (_pageLoading)
+        const Positioned(top: 0, left: 0, right: 0, child: LinearProgressIndicator()),
+      if (_loadError != null)
+        Positioned.fill(
+          child: Container(
+            color: Theme.of(context).colorScheme.surface.withOpacity(0.95),
+            alignment: Alignment.center,
+            padding: const EdgeInsets.all(24),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.wifi_off, size: 48),
+              const SizedBox(height: 12),
+              Text('Failed to load WhatsApp Web\n$_loadError', textAlign: TextAlign.center),
+              const SizedBox(height: 12),
+              FilledButton(onPressed: reload, child: const Text('Retry')),
+            ]),
+          ),
+        ),
     ]);
   }
 }

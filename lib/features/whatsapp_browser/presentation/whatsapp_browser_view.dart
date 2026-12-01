@@ -89,7 +89,7 @@ class _WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
       );
     }
     return Stack(children: [
-      InAppWebView(
+      Positioned.fill(child: InAppWebView(
       webViewEnvironment: _env,
       initialUrlRequest: URLRequest(url: WebUri(widget.url)),
       initialSettings: InAppWebViewSettings(
@@ -104,6 +104,7 @@ class _WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
         if (mounted) setState(() => _error = 'Failed to load: ${error.description}');
       },
       onWebViewCreated: (c) => _controller = c,
+    ),
     ),
       Positioned(
         bottom: 12, right: 12,

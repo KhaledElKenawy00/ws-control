@@ -27,10 +27,16 @@ class WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
   String? _note;
   String? _absProfile;
   int? _pid;
+  int? _debugPort;
 
   /// PID of the launched browser process, once started - used by a parent
   /// widget to collect all open slots' windows and tile them on screen.
   int? get pid => _pid;
+
+  /// Chrome DevTools debugging port for this slot's browser, once started -
+  /// used to read (never control) the WhatsApp QR canvas for the "connect
+  /// all" grid, without affecting normal interactive use of the window.
+  int? get debugPort => _debugPort;
 
   @override
   void initState() {
@@ -56,11 +62,19 @@ class WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
       final dir = Directory(full);
       if (!await dir.exists()) await dir.create(recursive: true);
       _absProfile = dir.path;
+      _debugPort = await _findFreePort();
       await _launch();
     } catch (e) {
       _error = 'Could not prepare the session folder:\n$e';
     }
     if (mounted) setState(() => _initializing = false);
+  }
+
+  Future<int> _findFreePort() async {
+    final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = socket.port;
+    await socket.close();
+    return port;
   }
 
   String? _findBrowser() {
@@ -106,7 +120,13 @@ class WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
       // same running browser instance, so this also works as "reopen".
       final process = await Process.start(
         browser,
-        ['--user-data-dir=$_absProfile', '--no-first-run', '--no-default-browser-check', '--app=${widget.url}'],
+        [
+          '--user-data-dir=$_absProfile',
+          '--no-first-run',
+          '--no-default-browser-check',
+          if (_debugPort != null) '--remote-debugging-port=$_debugPort',
+          '--app=${widget.url}',
+        ],
         mode: ProcessStartMode.detached,
       );
       _pid = process.pid;

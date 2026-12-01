@@ -6,6 +6,7 @@ import '../../../shared/models/slot_model.dart';
 import '../../../shared/models/license_model.dart';
 import '../../../shared/models/customer_model.dart';
 import '../../whatsapp_browser/presentation/whatsapp_browser_view.dart';
+import '../../whatsapp_browser/presentation/qr_connect_screen.dart';
 import '../../../core/utils/window_tiler.dart';
 
 /// What the customer sees for each WhatsApp number he is licensed for.
@@ -101,6 +102,12 @@ class _CustomerDashboardState extends ConsumerState<CustomerDashboard> {
     ));
   }
 
+  void _connectAll(List<SlotView> slots) {
+    Navigator.push(context, MaterialPageRoute(
+      builder: (_) => QrConnectScreen(slots: slots),
+    ));
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) return const Scaffold(body: Center(child: CircularProgressIndicator()));
@@ -137,6 +144,15 @@ class _CustomerDashboardState extends ConsumerState<CustomerDashboard> {
                 child: Text('License is not active or has expired.', style: TextStyle(color: Colors.red)),
               ),
             const SizedBox(height: 16),
+            if (usable && slots.any((s) => s.enabled))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: FilledButton.icon(
+                  onPressed: () => _connectAll(slots),
+                  icon: const Icon(Icons.qr_code_2),
+                  label: const Text('Connect all numbers (one QR grid)'),
+                ),
+              ),
             Expanded(
               child: SingleChildScrollView(
                 child: Wrap(

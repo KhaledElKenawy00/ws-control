@@ -116,16 +116,23 @@ class BrowserSession extends ChangeNotifier {
 
   /// Safety net: if no window shows up for the launched PID (it handed off to
   /// a browser instance we didn't detect), ask DevTools for the real PID.
+  /// Keeps retrying every few seconds instead of checking once: with several
+  /// numbers launching their browsers at the same time, a cold start can
+  /// easily take longer than a single fixed delay to expose its DevTools
+  /// port, and a one-shot check would then leave that number stuck forever.
   Future<void> _verifyPidLater(int launchedPid) async {
-    await Future<void>.delayed(const Duration(seconds: 6));
-    if (_disposed || window.hasWindow || window.pid != launchedPid) return;
-    final port = await _runningDevToolsPort();
-    if (port == null) return;
-    final real = await CdpClient.browserPid(port);
-    if (real != null && real != launchedPid && !BrowserSessionManager.instance._pidTakenByOther(real, this)) {
-      await appLog('session[$profileId]: pid $launchedPid owns no window, using browser pid $real');
-      _port = port;
-      window.pid = real;
+    for (var attempt = 0; attempt < 40; attempt++) {
+      await Future<void>.delayed(const Duration(seconds: 3));
+      if (_disposed || window.hasWindow || window.pid != launchedPid) return;
+      final port = await _runningDevToolsPort();
+      if (port == null) continue;
+      final real = await CdpClient.browserPid(port);
+      if (real != null && real != launchedPid && !BrowserSessionManager.instance._pidTakenByOther(real, this)) {
+        await appLog('session[$profileId]: pid $launchedPid owns no window, using browser pid $real');
+        _port = port;
+        window.pid = real;
+        return;
+      }
     }
   }
 
@@ -306,13 +313,27 @@ class BrowserSessionManager {
   }
 
   /// The session for [profileId], launching its browser the first time.
+  ///
+  /// When several numbers are obtained in the same moment (opening the grid
+  /// with multiple numbers not yet started), their actual process launches
+  /// are staggered a bit instead of firing all at once: cold-starting many
+  /// full browser processes together can starve each other of CPU/disk long
+  /// enough that window-finding looks stuck, which this avoids up front.
   BrowserSession obtain(String profileId, {String url = 'https://web.whatsapp.com'}) {
     final existing = _sessions[profileId];
     if (existing != null) return existing;
+    final starting = _sessions.values.where((x) => x.status == SessionStatus.starting).length;
     final s = BrowserSession._(profileId, url);
     _sessions[profileId] = s;
     WindowDockEngine.instance.register(s.window);
-    s.start();
+    if (starting == 0) {
+      s.start();
+    } else {
+      final delay = Duration(milliseconds: 450 * starting.clamp(0, 6));
+      Future<void>.delayed(delay, () {
+        if (!s._disposed) s.start();
+      });
+    }
     return s;
   }
 

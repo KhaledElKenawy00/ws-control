@@ -20,7 +20,10 @@ enum SessionStatus { starting, running, closed, noBrowser, error }
 /// the same windows instantly instead of relaunching.
 class BrowserSession extends ChangeNotifier {
   BrowserSession._(this.profileId, this.url) : window = DockedWindow(profileId) {
-    window.onWindowFound = () => _setStatus(SessionStatus.running);
+    window.onWindowFound = () {
+      appLog('session[$profileId]: window found (hwnd=${window.hwnd})');
+      _setStatus(SessionStatus.running);
+    };
     window.onWindowLost = () {
       appLog('session[$profileId]: window closed');
       window.pid = null;
@@ -45,6 +48,9 @@ class BrowserSession extends ChangeNotifier {
   bool _polling = false;
   bool _disposed = false;
   Future<void>? _starting;
+  int _cdpMisses = 0;
+
+  static bool _edgePolicyApplied = false;
 
   bool get isConnected => page == WaPageState.connected;
 
@@ -61,6 +67,7 @@ class BrowserSession extends ChangeNotifier {
   Future<void> _start() async {
     _setStatus(SessionStatus.starting);
     try {
+      await _ensureEdgeFirstRunHidden();
       _dir ??= await _profileDir();
       final browser = _findBrowserExecutable();
       if (browser == null) {
@@ -90,6 +97,11 @@ class BrowserSession extends ChangeNotifier {
           '--disable-backgrounding-occluded-windows',
           '--disable-renderer-backgrounding',
           '--disable-background-timer-throttling',
+          // Edge especially can still show a "Welcome"/sign-in wizard page
+          // inside the --app window despite --no-first-run; these plus the
+          // HideFirstRunExperience policy (set below) close that off.
+          '--no-service-autorun',
+          '--disable-sync',
           // Start off-screen: the dock engine moves it into its tile at once,
           // so there's no flash of a normal window at a random spot.
           if (Platform.isWindows) '--window-position=-10000,-10000',
@@ -134,6 +146,30 @@ class BrowserSession extends ChangeNotifier {
         return;
       }
     }
+    if (!_disposed && !window.hasWindow) {
+      await appLog('session[$profileId]: gave up looking for a window owned by pid $launchedPid after 2 minutes');
+    }
+  }
+
+  /// Microsoft Edge can show its own "Welcome to Edge" / sign-in-to-Windows
+  /// wizard inside the --app window even with --no-first-run, especially on
+  /// a brand new profile - which blocks web.whatsapp.com from ever loading.
+  /// This is the policy Microsoft documents to suppress it outright; the
+  /// HKCU key needs no admin rights and applies before this process' own
+  /// browser launches, so it never races its own first run.
+  static Future<void> _ensureEdgeFirstRunHidden() async {
+    if (_edgePolicyApplied || !Platform.isWindows) return;
+    _edgePolicyApplied = true;
+    try {
+      final r = await Process.run('reg', [
+        'add', r'HKCU\SOFTWARE\Policies\Microsoft\Edge',
+        '/v', 'HideFirstRunExperience',
+        '/t', 'REG_DWORD', '/d', '1', '/f',
+      ]);
+      await appLog('edge first-run policy: exit=${r.exitCode}');
+    } catch (e) {
+      await appLog('edge first-run policy failed: $e');
+    }
   }
 
   Future<void> _pollPage() async {
@@ -143,7 +179,15 @@ class BrowserSession extends ChangeNotifier {
       var c = _cdp;
       if (c == null || c.isClosed) {
         c = _cdp = await CdpClient.connect(_port!);
-        if (c == null) return;
+        if (c == null) {
+          _cdpMisses++;
+          if (_cdpMisses == 5) {
+            await appLog('session[$profileId]: no web.whatsapp.com DevTools target yet after ~10s '
+                '(window found=${window.hasWindow})');
+          }
+          return;
+        }
+        _cdpMisses = 0;
       }
       final s = await c.pageState();
       if (s == null) {
@@ -153,6 +197,7 @@ class BrowserSession extends ChangeNotifier {
       final ins = await c.frameInsets();
       if (ins != null) window.fallbackInsets = FrameInsets(ins[0], ins[1], ins[2], ins[3]);
       if (s != page && !_disposed) {
+        await appLog('session[$profileId]: page state -> $s');
         page = s;
         notifyListeners();
       }

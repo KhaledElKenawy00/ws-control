@@ -6,6 +6,7 @@ import '../../../shared/models/slot_model.dart';
 import '../../../shared/models/license_model.dart';
 import '../../../shared/models/customer_model.dart';
 import '../../whatsapp_browser/presentation/whatsapp_browser_view.dart';
+import '../../../core/utils/window_tiler.dart';
 
 /// What the customer sees for each WhatsApp number he is licensed for.
 class SlotView {
@@ -200,6 +201,37 @@ class _SlotsWorkspaceState extends State<SlotsWorkspace> {
     if (ok == true) await _keys[_index].currentState?.resetSession();
   }
 
+  bool _tiling = false;
+
+  /// Opens every enabled number's browser window (if not already open) and
+  /// arranges them side by side on screen - each stays its own OS process
+  /// and profile, just positioned together instead of scattered.
+  Future<void> _openAllTiled() async {
+    final enabledIdx = [for (var i = 0; i < widget.slots.length; i++) if (widget.slots[i].enabled) i];
+    if (enabledIdx.isEmpty || _tiling) return;
+    setState(() { _tiling = true; _opened.addAll(enabledIdx); });
+
+    // Let the newly-added slots actually build/mount before polling them.
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+
+    final pids = <int>[];
+    final pending = enabledIdx.toSet();
+    final deadline = DateTime.now().add(const Duration(seconds: 20));
+    while (pending.isNotEmpty && DateTime.now().isBefore(deadline)) {
+      for (final i in pending.toList()) {
+        final p = _keys[i].currentState?.pid;
+        if (p != null) {
+          pids.add(p);
+          pending.remove(i);
+        }
+      }
+      if (pending.isNotEmpty) await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+
+    await tileWindowsByPid(pids);
+    if (mounted) setState(() => _tiling = false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final slots = widget.slots;
@@ -220,6 +252,12 @@ class _SlotsWorkspaceState extends State<SlotsWorkspace> {
       appBar: AppBar(
         title: Text(slots[_index].name),
         actions: [
+          if (enabledIdx.length > 1)
+            IconButton(
+              tooltip: 'Open all numbers, tiled on screen',
+              icon: _tiling ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.grid_view),
+              onPressed: _tiling ? null : _openAllTiled,
+            ),
           IconButton(tooltip: 'Reload', icon: const Icon(Icons.refresh), onPressed: () => _keys[_index].currentState?.reload()),
           IconButton(tooltip: 'Reset session (new QR)', icon: const Icon(Icons.qr_code_2), onPressed: _reset),
         ],

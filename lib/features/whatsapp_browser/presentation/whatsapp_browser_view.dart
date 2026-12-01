@@ -26,6 +26,11 @@ class WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
   String? _error;
   String? _note;
   String? _absProfile;
+  int? _pid;
+
+  /// PID of the launched browser process, once started - used by a parent
+  /// widget to collect all open slots' windows and tile them on screen.
+  int? get pid => _pid;
 
   @override
   void initState() {
@@ -99,11 +104,12 @@ class WhatsAppBrowserViewState extends State<WhatsAppBrowserView> {
       // profile. Launching again against the same --user-data-dir while a
       // window from it is already open just opens a new window in that
       // same running browser instance, so this also works as "reopen".
-      await Process.start(
+      final process = await Process.start(
         browser,
         ['--user-data-dir=$_absProfile', '--no-first-run', '--no-default-browser-check', '--app=${widget.url}'],
         mode: ProcessStartMode.detached,
       );
+      _pid = process.pid;
       if (mounted) setState(() { _error = null; _note = null; });
     } catch (e) {
       await appLog('Launching browser failed, profile=$_absProfile: $e');
